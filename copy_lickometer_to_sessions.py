@@ -9,8 +9,7 @@ Run with ``python copy_lickometer_to_sessions.py PATH_TO_SESSION_ROOT``.
 
 import argparse
 import shutil
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 from lick_analysis.lickometer import Lickometer
@@ -21,12 +20,6 @@ SESSION_ROOT = Path(r"/datastar/behavior_rooms/lickometer/")
 LICKOMETER_FOLDER_NAME = "lickometer"
 EARLY_START_TOLERANCE = timedelta(minutes=5)
 LATE_START_TOLERANCE = timedelta(minutes=30)
-
-@dataclass(frozen=True)
-class LickometerFile:
-    csv_path: Path
-    start_time: datetime
-
 
 def find_sessions(session_root: Path) -> list[Session]:
     """Find sessions with valid folder names."""
@@ -44,7 +37,7 @@ def find_sessions(session_root: Path) -> list[Session]:
     return sessions
 
 
-def find_lickometer_files(session_root: Path) -> list[LickometerFile]:
+def find_lickometer_files(session_root: Path) -> list[Lickometer]:
     source_folder = session_root / LICKOMETER_FOLDER_NAME
     if not source_folder.is_dir():
         raise NotADirectoryError(f"Root lickometer folder not found: {source_folder}")
@@ -52,19 +45,19 @@ def find_lickometer_files(session_root: Path) -> list[LickometerFile]:
     files = []
     for csv_path in source_folder.rglob("*.csv"):
         try:
-            board_id, start_time = Lickometer.parse_filename(csv_path)
+            lickometer = Lickometer(csv_path.parent, csv=csv_path)
         except ValueError:
             continue
-        if board_id.lower() == "fiber01lickometer":
-            files.append(LickometerFile(csv_path, start_time))
+        if lickometer.board_id.lower() == "fiber01lickometer":
+            files.append(lickometer)
     return files
 
 
 def match_files(
-    sessions: list[Session], lickometer_files: list[LickometerFile]
-) -> tuple[dict[Path, list[LickometerFile]], list[LickometerFile]]:
+    sessions: list[Session], lickometer_files: list[Lickometer]
+) -> tuple[dict[Path, list[Lickometer]], list[Lickometer]]:
     """Match every lickometer CSV in the allowed window to each session."""
-    matches: dict[Path, list[LickometerFile]] = {}
+    matches: dict[Path, list[Lickometer]] = {}
     matched_files: set[Path] = set()
     for session in sessions:
         start_time = session.datetime
@@ -73,59 +66,36 @@ def match_files(
         session_matches = [
             lickometer_file
             for lickometer_file in lickometer_files
-            if earliest <= lickometer_file.start_time <= latest
+            if earliest <= lickometer_file.datetime <= latest
         ]
         if session_matches:
             matches[session.directory] = sorted(
-                session_matches, key=lambda item: item.start_time
+                session_matches, key=lambda item: item.datetime
             )
-            matched_files.update(item.csv_path for item in session_matches)
+            matched_files.update(item.csv for item in session_matches)
 
     unmatched_files = [
         lickometer_file
         for lickometer_file in lickometer_files
-        if lickometer_file.csv_path not in matched_files
+        if lickometer_file.csv not in matched_files
     ]
     return matches, unmatched_files
 
 
-def copy_recording(lickometer_file: LickometerFile, session_folder: Path) -> list[str]:
+def copy_recording(lickometer_file: Lickometer, session_folder: Path) -> list[str]:
     """Copy a matched CSV and its optional same-stem MLK file."""
     destination_folder = session_folder / LICKOMETER_FOLDER_NAME
-    source_files = [lickometer_file.csv_path]
-    mlk_path = lickometer_file.csv_path.with_suffix(".mlk")
+    source_files = [lickometer_file.csv]
+    mlk_path = lickometer_file.csv.with_suffix(".mlk")
     if mlk_path.is_file():
         source_files.append(mlk_path)
 
-    destination_files = [destination_folder / source.name for source in source_files]
-    for source, destination in zip(source_files, destination_files):
-        if destination.exists() and not _same_file_contents(source, destination):
-            raise FileExistsError(
-                f"Refusing to overwrite different existing file: {destination}"
-            )
-
     destination_folder.mkdir(parents=True, exist_ok=True)
     copied = []
-    for source, destination in zip(source_files, destination_files):
-        if destination.exists():
-            copied.append(f"already present: {destination.name}")
-            continue
-        shutil.copy2(source, destination)
-        copied.append(f"copied: {destination.name}")
+    for source in source_files:
+        shutil.copy2(source, destination_folder / source.name)
+        copied.append(f"copied: {source.name}")
     return copied
-
-
-def _same_file_contents(first: Path, second: Path) -> bool:
-    if first.stat().st_size != second.stat().st_size:
-        return False
-    with first.open("rb") as first_file, second.open("rb") as second_file:
-        while True:
-            first_chunk = first_file.read(1024 * 1024)
-            second_chunk = second_file.read(1024 * 1024)
-            if first_chunk != second_chunk:
-                return False
-            if not first_chunk:
-                return True
 
 
 def main() -> None:
@@ -155,19 +125,15 @@ def main() -> None:
             continue
 
         for lickometer_file in session_matches:
-            offset = lickometer_file.start_time - session.datetime
-            try:
-                actions = copy_recording(lickometer_file, session.directory)
-            except FileExistsError as error:
-                print(f"Conflict for {session.name}: {error}")
-                continue
+            offset = lickometer_file.datetime - session.datetime
+            actions = copy_recording(lickometer_file, session.directory)
             print(
-                f"{session.name}: {lickometer_file.csv_path.name} "
+                f"{session.name}: {lickometer_file.csv.name} "
                 f"(start offset {offset.total_seconds():.1f} s); {', '.join(actions)}"
             )
 
     for lickometer_file in unmatched_files:
-        print(f"Unmatched lickometer file: {lickometer_file.csv_path}")
+        print(f"Unmatched lickometer file: {lickometer_file.csv}")
 
 
 if __name__ == "__main__":

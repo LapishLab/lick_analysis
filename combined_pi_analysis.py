@@ -65,12 +65,12 @@ def main() -> None:
     camera_files = {}
     for pi_name, parameters in PI_PARAMETERS.items():
         pi = paths.pis[pi_name]
-        if pi.gpio_csv is None:
+        if pi.gpio is None or pi.gpio.csv is None:
             raise FileNotFoundError(f"GPIO CSV not found for {pi_name}")
-        if pi.video is None or pi.video_pts is None:
+        if pi.camera is None or pi.camera.video is None or pi.camera.pts is None:
             raise FileNotFoundError(f"Video or frame timestamps not found for {pi_name}")
-        sync_tables[pi_name] = build_pi_sync_lookup_tables(pi_name, pi.gpio_csv, capacitance, parameters)
-        camera_files[pi_name] = (pi.video, pi.video_pts)
+        sync_tables[pi_name] = build_pi_sync_lookup_tables(pi_name, pi.gpio.csv, capacitance, parameters)
+        camera_files[pi_name] = (pi.camera.video, pi.camera.pts)
 
     prediction = None
     if LICK_PREDICTION is not None:

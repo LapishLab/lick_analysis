@@ -43,14 +43,20 @@ class CopyLickometerToSessionsTests(unittest.TestCase):
 
             self.assertEqual(len(sessions), 1)
             self.assertEqual(sessions[0].datetime, datetime(2026, 11, 5, 12))
-            self.assertEqual([recording.csv_path for recording in recordings], [source])
-            self.assertEqual([recording.csv_path for recording in matches[session_folder]], [source])
+            self.assertEqual([recording.csv for recording in recordings], [source])
+            self.assertEqual([recording.csv for recording in matches[session_folder]], [source])
             self.assertEqual(unmatched, [])
 
             actions = copy_recording(recordings[0], session_folder)
             self.assertEqual(actions, [f"copied: {source.name}", f"copied: {source.stem}.mlk"])
             self.assertEqual((session_folder / "lickometer" / source.name).read_text(), "recording")
             self.assertEqual((session_folder / "lickometer" / f"{source.stem}.mlk").read_text(), "metadata")
+
+            source.write_text("updated recording")
+            source.with_suffix(".mlk").write_text("updated metadata")
+            self.assertEqual(copy_recording(recordings[0], session_folder), actions)
+            self.assertEqual((session_folder / "lickometer" / source.name).read_text(), "updated recording")
+            self.assertEqual((session_folder / "lickometer" / f"{source.stem}.mlk").read_text(), "updated metadata")
 
 
 if __name__ == "__main__":

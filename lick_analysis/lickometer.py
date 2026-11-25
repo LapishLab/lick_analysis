@@ -20,9 +20,9 @@ class Lickometer:
     datetime: datetime
     board_id: str
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, csv: Path | None = None) -> None:
         self.directory = directory
-        self.csv = self._find_csv()
+        self.csv = csv if csv is not None else self._find_csv()
         self.board_id, self.datetime = self.parse_filename(self.csv)
 
     def _find_csv(self) -> Path:
