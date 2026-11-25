@@ -9,6 +9,28 @@ from lick_analysis.session import Session
 
 
 class SessionTests(unittest.TestCase):
+    def test_lickometer_finds_optional_raw_and_metadata_files(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            directory = Path(temporary_directory)
+            csv = directory / "test_2026_11_05_130812.csv"
+            csv.touch()
+
+            recording = Lickometer(directory)
+            self.assertIsNone(recording.raw)
+            self.assertIsNone(recording.metadata)
+
+            lick = csv.with_suffix(".lick")
+            lick.touch()
+            metadata = csv.with_suffix(".metadata.json")
+            metadata.touch()
+            recording = Lickometer(directory, csv=csv)
+            self.assertEqual(recording.raw, lick)
+            self.assertEqual(recording.metadata, metadata)
+
+            mlk = csv.with_suffix(".mlk")
+            mlk.touch()
+            self.assertEqual(Lickometer(directory).raw, mlk)
+
     def test_lickometer_rejects_missing_and_invalid_recordings(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             session = Path(temporary_directory)

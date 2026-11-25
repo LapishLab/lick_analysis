@@ -17,6 +17,8 @@ class Lickometer:
 
     directory: Path
     csv: Path
+    raw: Path | None
+    metadata: Path | None
     datetime: datetime
     board_id: str
 
@@ -24,6 +26,14 @@ class Lickometer:
         self.directory = directory
         self.csv = csv if csv is not None else self._find_csv()
         self.board_id, self.datetime = self.parse_filename(self.csv)
+        self.raw = None
+        for suffix in (".mlk", ".lick"):
+            candidate = self.csv.with_suffix(suffix)
+            if candidate.is_file():
+                self.raw = candidate
+                break
+        metadata = self.csv.with_suffix(".metadata.json")
+        self.metadata = metadata if metadata.is_file() else None
 
     def _find_csv(self) -> Path:
         if not self.directory.is_dir():
