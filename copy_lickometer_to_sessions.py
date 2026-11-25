@@ -16,24 +16,59 @@ from lick_analysis.lickometer import Lickometer
 from lick_analysis.session import Session
 
 # SESSION_ROOT = Path(r"/datastar/behavior_rooms/fiber/A/")
-SESSION_ROOT = Path(r"/datastar/behavior_rooms/lickometer/")
+SESSION_ROOT = r"/datastar/behavior_rooms/lickometer/"
 LICKOMETER_FOLDER_NAME = "lickometer"
 EARLY_START_TOLERANCE = timedelta(minutes=5)
-LATE_START_TOLERANCE = timedelta(minutes=30)
+LATE_START_TOLERANCE = timedelta(minutes=10)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Match root lickometer files to session timestamps."
+    )
+    parser.add_argument(
+        "session_root",
+        nargs="?",
+        type=Path,
+        default=Path(SESSION_ROOT),
+        help="root containing session folders and the root lickometer folder",
+    )
+    return parser.parse_args()
+
+def main() -> None:
+    args = parse_args()
+
+    if not args.session_root.is_dir():
+        raise NotADirectoryError(f"Session root does not exist: {args.session_root}")
+
+    sessions = find_sessions(args.session_root)
+    lickometer_files = find_lickometer_files(args.session_root)
+    matches = match_files(sessions, lickometer_files)
+
+    for session in sessions:
+        session_matches = matches.get(session.directory, [])
+        if not session_matches:
+            print(f"No lickometer file matched: {session.name}")
+            continue
+
+        for lickometer_file in session_matches:
+            offset = lickometer_file.datetime - session.datetime
+            actions = copy_recording(lickometer_file, session.directory)
+            print(
+                f"{session.name}: {lickometer_file.csv.name} "
+                f"(start offset {offset.total_seconds():.1f} s); {', '.join(actions)}"
+            )
+
 
 def find_sessions(session_root: Path) -> list[Session]:
     """Find sessions with valid folder names."""
     sessions: list[Session] = []
-
-    for session_folder in sorted(session_root.iterdir(), key=lambda path: path.name.lower()):
-        if not session_folder.is_dir() or session_folder.name == LICKOMETER_FOLDER_NAME:
-            continue
+    for p in session_root.iterdir():
         try:
-            session = Session(session_folder)
+            sessions.append(Session(p))
         except Exception:
+            print(f'Could not parse {p.name} into session')
             continue
-        sessions.append(session)
-
     return sessions
 
 
@@ -42,44 +77,24 @@ def find_lickometer_files(session_root: Path) -> list[Lickometer]:
     if not source_folder.is_dir():
         raise NotADirectoryError(f"Root lickometer folder not found: {source_folder}")
 
-    files = []
+    lickometers = []
     for csv_path in source_folder.rglob("*.csv"):
         try:
-            lickometer = Lickometer(csv_path.parent, csv=csv_path)
+            lickometers.append(Lickometer(csv_path.parent, csv=csv_path))
         except ValueError:
+            print(f'Could not generate lickometer class for {csv_path.name}')
             continue
-        if lickometer.board_id.lower() == "fiber01lickometer":
-            files.append(lickometer)
-    return files
+    return lickometers
 
 
-def match_files(
-    sessions: list[Session], lickometer_files: list[Lickometer]
-) -> tuple[dict[Path, list[Lickometer]], list[Lickometer]]:
+def match_files(sessions: list[Session], lickometers: list[Lickometer]) -> dict[Path, list[Lickometer]]:
     """Match every lickometer CSV in the allowed window to each session."""
     matches: dict[Path, list[Lickometer]] = {}
-    matched_files: set[Path] = set()
-    for session in sessions:
-        start_time = session.datetime
-        earliest = start_time - EARLY_START_TOLERANCE
-        latest = start_time + LATE_START_TOLERANCE
-        session_matches = [
-            lickometer_file
-            for lickometer_file in lickometer_files
-            if earliest <= lickometer_file.datetime <= latest
-        ]
-        if session_matches:
-            matches[session.directory] = sorted(
-                session_matches, key=lambda item: item.datetime
-            )
-            matched_files.update(item.csv for item in session_matches)
-
-    unmatched_files = [
-        lickometer_file
-        for lickometer_file in lickometer_files
-        if lickometer_file.csv not in matched_files
-    ]
-    return matches, unmatched_files
+    for session in sessions: 
+        earliest = session.datetime - EARLY_START_TOLERANCE
+        latest = session.datetime + LATE_START_TOLERANCE
+        matches[session.directory] = [l for l in lickometers if earliest <= l.datetime <= latest]
+    return matches
 
 
 def copy_recording(lickometer_file: Lickometer, session_folder: Path) -> list[str]:
@@ -97,44 +112,6 @@ def copy_recording(lickometer_file: Lickometer, session_folder: Path) -> list[st
         shutil.copy2(source, destination_folder / source.name)
         copied.append(f"copied: {source.name}")
     return copied
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Match root lickometer files to session timestamps."
-    )
-    parser.add_argument(
-        "session_root",
-        nargs="?",
-        type=Path,
-        default=Path(SESSION_ROOT),
-        help="root containing session folders and the root lickometer folder",
-    )
-    args = parser.parse_args()
-
-    if not args.session_root.is_dir():
-        raise NotADirectoryError(f"Session root does not exist: {args.session_root}")
-
-    sessions = find_sessions(args.session_root)
-    lickometer_files = find_lickometer_files(args.session_root)
-    matches, unmatched_files = match_files(sessions, lickometer_files)
-
-    for session in sessions:
-        session_matches = matches.get(session.directory, [])
-        if not session_matches:
-            print(f"No lickometer file matched: {session.name}")
-            continue
-
-        for lickometer_file in session_matches:
-            offset = lickometer_file.datetime - session.datetime
-            actions = copy_recording(lickometer_file, session.directory)
-            print(
-                f"{session.name}: {lickometer_file.csv.name} "
-                f"(start offset {offset.total_seconds():.1f} s); {', '.join(actions)}"
-            )
-
-    for lickometer_file in unmatched_files:
-        print(f"Unmatched lickometer file: {lickometer_file.csv}")
 
 
 if __name__ == "__main__":
