@@ -9,21 +9,29 @@ from lick_analysis.session import Session
 
 
 class SessionTests(unittest.TestCase):
-    def test_lickometer_handles_missing_and_invalid_filename(self):
+    def test_lickometer_rejects_missing_and_invalid_recordings(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             session = Path(temporary_directory)
-            missing = Lickometer(session / "lickometer")
-            self.assertIsNone(missing.csv)
-            self.assertIsNone(missing.datetime)
-            self.assertIsNone(missing.board_id)
+            directory = session / "lickometer"
+            with self.assertRaises(NotADirectoryError):
+                Lickometer(directory)
 
-            csv = session / "lickometer" / "trace.csv"
-            csv.parent.mkdir()
+            directory.mkdir()
+            with self.assertRaises(FileNotFoundError):
+                Lickometer(directory)
+
+            csv = directory / "trace.csv"
             csv.touch()
-            invalid = Lickometer(session / "lickometer")
-            self.assertEqual(invalid.csv, csv)
-            self.assertIsNone(invalid.datetime)
-            self.assertIsNone(invalid.board_id)
+            with self.assertRaisesRegex(ValueError, "Invalid lickometer CSV filename"):
+                Lickometer(directory)
+
+            csv.rename(directory / "test_2026_02_30_130812.csv")
+            with self.assertRaises(ValueError):
+                Lickometer(directory)
+
+            (directory / "test_2026_11_05_130812.csv").touch()
+            with self.assertRaisesRegex(ValueError, "Found 2 lickometer CSVs"):
+                Lickometer(directory)
 
     def test_session_extracts_recording_datetimes(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -44,9 +52,12 @@ class SessionTests(unittest.TestCase):
             paths = Session(session)
             self.assertEqual(paths.directory, session)
             self.assertEqual(paths.name, session.name)
-            self.assertEqual(paths.pis["fiber01"].video_datetime, datetime(2026, 11, 5, 12, 7, 29, 126317))
-            self.assertEqual(paths.pis["fiber01"].gpio_datetime, datetime(2026, 11, 5, 12, 7, 28, 23100))
-            self.assertEqual(paths.pis["fiber01"].audio_datetime, datetime(2026, 11, 5, 12, 7, 30, 1))
+            self.assertEqual(paths.experiment, "validation")
+            self.assertEqual(paths.id, "31")
+            self.assertEqual(paths.datetime, datetime(2026, 11, 5, 12, 6, 58))
+            self.assertEqual(paths.pis["fiber01"].camera.datetime, datetime(2026, 11, 5, 12, 7, 29, 126317))
+            self.assertEqual(paths.pis["fiber01"].gpio.datetime, datetime(2026, 11, 5, 12, 7, 28, 23100))
+            self.assertEqual(paths.pis["fiber01"].microphone.datetime, datetime(2026, 11, 5, 12, 7, 30, 1))
             self.assertIsInstance(paths.lickometer, Lickometer)
             self.assertEqual(paths.lickometer.directory, lickometer.parent)
             self.assertEqual(paths.lickometer.csv, lickometer)
@@ -58,10 +69,14 @@ class SessionTests(unittest.TestCase):
         self.assertIsNone(Pi.parse_datetime(Path("video.mp4")))
         self.assertIsNone(Pi.parse_datetime(Path("20260230_120729_126317.mp4")))
         self.assertEqual(Pi.parse_datetime(Path("20261105_120729.mp4")), datetime(2026, 11, 5, 12, 7, 29))
-        self.assertEqual(Lickometer.parse_filename(None), (None, None))
-        self.assertEqual(Lickometer.parse_filename(Path("trace.csv")), (None, None))
-        self.assertEqual(Lickometer.parse_filename(Path("2026_11_05_130812.csv")), (None, None))
-        self.assertEqual(Lickometer.parse_filename(Path("test_2026_02_30_130812.csv")), (None, None))
+        for path in (
+            None,
+            Path("trace.csv"),
+            Path("2026_11_05_130812.csv"),
+            Path("test_2026_02_30_130812.csv"),
+        ):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                Lickometer.parse_filename(path)
         self.assertEqual(
             Lickometer.parse_filename(Path("fiber01Lickometer_2026_11_05_130812.csv")),
             ("fiber01Lickometer", datetime(2026, 11, 5, 13, 8, 12)),
@@ -71,40 +86,40 @@ class SessionTests(unittest.TestCase):
             ("board_A", datetime(2026, 11, 5, 13, 8, 12)),
         )
 
-    def test_session_extracts_datetime_from_session_name(self):
+    def test_session_parses_name(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
+            valid_datetime = datetime(2026, 11, 5, 12, 6, 58)
             for name, expected in (
-                ("2026-11-05_12-06-58_validation_rat31", datetime(2026, 11, 5, 12, 6, 58)),
-                ("2026-11-05_12-06-58", datetime(2026, 11, 5, 12, 6, 58)),
-                ("2026-11-05_validation_rat31", None),
-                ("2026-02-30_12-06-58_validation_rat31", None),
-                ("2026-11-05_25-06-58_validation_rat31", None),
+                ("2026-11-05_12-06-58_validation_rat31", (valid_datetime, "validation", "31")),
+                ("2026-11-05_12-06-58_NAc_dlight_ratA-1", (valid_datetime, "NAc_dlight", "a-1")),
+                ("2026-11-05_12-06-58_validation_GroupAlpha", (valid_datetime, "validation", "alpha")),
             ):
                 with self.subTest(name=name):
                     session = root / name
                     (session / "fiber01").mkdir(parents=True)
                     (session / "lickometer").mkdir()
-                    self.assertEqual(Session(session).datetime, expected)
+                    parsed = Session(session)
+                    self.assertEqual(Session.parse_name(name), expected)
+                    self.assertEqual((parsed.datetime, parsed.experiment, parsed.id), expected)
+                    self.assertIsNone(parsed.lickometer)
 
-    def test_session_extracts_id_from_session_name(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            for name, expected in (
-                ("2026-11-05_validation_RAT31", "31"),
-                ("2026-11-05_groupAlpha_validation", "alpha"),
-                ("2026-11-05_ratA-1_validation", "a-1"),
-                ("2026-11-05_validation", None),
-                ("2026-11-05_rat_validation", ""),
-                ("2026-11-05_group_", ""),
+            for name in (
+                "2026-11-05_12-06-58",
+                "2026-11-05_validation_rat31",
+                "2026-02-30_12-06-58_validation_rat31",
+                "2026-11-05_25-06-58_validation_rat31",
+                "2026-11-05_12-06-58_validation",
+                "2026-11-05_12-06-58_validation_rat",
+                "2026-11-05_12-06-58_groupAlpha_validation",
             ):
                 with self.subTest(name=name):
                     session = root / name
                     (session / "fiber01").mkdir(parents=True)
-                    lickometer_csv = session / "lickometer" / "trace.csv"
-                    lickometer_csv.parent.mkdir()
-                    lickometer_csv.touch()
-                    self.assertEqual(Session(session).id, expected)
+                    with self.assertRaisesRegex(ValueError, "Invalid session"):
+                        Session.parse_name(name)
+                    with self.assertRaisesRegex(ValueError, "Invalid session"):
+                        Session(session)
 
 
 if __name__ == "__main__":
