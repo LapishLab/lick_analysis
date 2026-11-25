@@ -83,12 +83,13 @@ def match_files(
 
 
 def copy_recording(lickometer_file: Lickometer, session_folder: Path) -> list[str]:
-    """Copy a matched CSV and its optional same-stem MLK file."""
+    """Copy a matched CSV and any raw and metadata files it tracks."""
     destination_folder = session_folder / LICKOMETER_FOLDER_NAME
-    source_files = [lickometer_file.csv]
-    mlk_path = lickometer_file.csv.with_suffix(".mlk")
-    if mlk_path.is_file():
-        source_files.append(mlk_path)
+    source_files = [
+        path
+        for path in (lickometer_file.csv, lickometer_file.raw, lickometer_file.metadata)
+        if path is not None
+    ]
 
     destination_folder.mkdir(parents=True, exist_ok=True)
     copied = []
