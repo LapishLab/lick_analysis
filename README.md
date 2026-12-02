@@ -27,3 +27,22 @@ are equal, the two release samples must be strictly below the shared threshold.
 
 For a single trace, call
 `lick_analysis.capacitance_licks.detect_lick_onsets(trace)`.
+
+## Compare video and capacitance lick rates
+
+```bash
+python compare_lick_rates_job.py /path/to/job_folder
+```
+
+The comparison uses the video path in `sessions.csv` and the camera Pi's
+GPIO sync pulses to map `predictions_licks/<session>.csv` timestamps to the
+lickometer clock. The per-frame CSV in `predictions/` defines the video
+prediction coverage. The capacitance rate counts onsets from all channels
+in `capacitance_licks/<session>.csv`.
+
+The comparison counts onsets in one-second windows stepped every 100 ms from
+the earliest recording start. A window includes its start and excludes its
+end. Each rate is plotted at the window center only where the source covers
+the full window. The plot spans both recordings, shades intervals covered by
+only one source, and lists each source's start and end times in the legend.
+Plots are saved to `lick_rate_plots/<session>.png`.
