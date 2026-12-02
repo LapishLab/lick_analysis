@@ -1,7 +1,7 @@
 # Capacitance lick onsets
 
 ```bash
-python capacitance_licks_job.py /path/to/job_folder --onset 1.20 --offset 1.10 --baseline-tau-s 2.6
+python capacitance_licks_job.py /path/to/job_folder --onset 1.20 --offset 1.10 --baseline-tau-s 60
 ```
 
 Thresholds are multiples of each channel's baseline. The defaults are 1.20
@@ -11,7 +11,7 @@ default. Use `--channel left` or `--channel right` to analyze just one.
 The first sample initializes the baseline. Each later sample is scored against
 the preceding baseline, then updates it with an exponential moving average
 using the elapsed time since the previous sample. The baseline continues to
-update during contact. The default time constant is 2.6 seconds.
+update during contact. The default time constant is 60 seconds.
 
 The job reads `sessions.csv` and resolves each trace as
 `<data_root>/<session>/<capacitance>` using `data_root.txt`. Relative data roots

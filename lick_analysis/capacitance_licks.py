@@ -10,7 +10,7 @@ from .experiment import load_lickometer_data
 
 DEFAULT_ONSET = 1.20
 DEFAULT_OFFSET = 1.10
-DEFAULT_BASELINE_TAU_S = 2.6
+DEFAULT_BASELINE_TAU_S = 60.0
 RELEASE_SAMPLES = 2
 
 
