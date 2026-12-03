@@ -46,3 +46,13 @@ end. Each rate is plotted at the window center only where the source covers
 the full window. The plot spans both recordings, shades intervals covered by
 only one source, and lists each source's start and end times in the legend.
 Plots are saved to `lick_rate_plots/<session>.png`.
+
+`lick_rate_summary.csv` reports the numbers of paired and active windows,
+both mean rates, the mean absolute rate error in licks/s, and the percent rate
+deviation for each session. These metrics use only windows fully covered by
+both recordings. For percent rate deviation, divide each window's absolute
+rate difference by the higher of its two rates, then average those ratios
+and multiply by 100. This average includes only active windows, where at
+least one rate is positive. The percentage is blank if there are no active
+windows. The `ALL` row pools the paired windows across sessions before
+calculating the metrics.
