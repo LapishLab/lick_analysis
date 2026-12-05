@@ -5,6 +5,7 @@ A lickometer file can start from five minutes before through thirty minutes
 after the session start.
 
 Run with ``python copy_lickometer_to_sessions.py PATH_TO_SESSION_ROOT``.
+Use ``--no-skip-on-existing`` to copy into sessions with existing recordings.
 """
 
 import argparse
@@ -22,7 +23,7 @@ EARLY_START_TOLERANCE = timedelta(minutes=5)
 LATE_START_TOLERANCE = timedelta(minutes=10)
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(skip_on_existing: bool = True) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Match root lickometer files to session timestamps."
     )
@@ -33,10 +34,17 @@ def parse_args() -> argparse.Namespace:
         default=Path(SESSION_ROOT),
         help="root containing session folders and the root lickometer folder",
     )
+    parser.add_argument(
+        "--skip-on-existing",
+        action=argparse.BooleanOptionalAction,
+        default=skip_on_existing,
+        help="skip sessions whose lickometer folder already contains recording files",
+    )
     return parser.parse_args()
 
-def main() -> None:
-    args = parse_args()
+
+def main(skip_on_existing: bool = True) -> None:
+    args = parse_args(skip_on_existing)
 
     if not args.session_root.is_dir():
         raise NotADirectoryError(f"Session root does not exist: {args.session_root}")
@@ -46,6 +54,10 @@ def main() -> None:
     matches = match_files(sessions, lickometer_files)
 
     for session in sessions:
+        if args.skip_on_existing and has_existing_recording(session.directory):
+            print(f"Skipped {session.name}: existing lickometer files")
+            continue
+
         session_matches = matches.get(session.directory, [])
         if not session_matches:
             print(f"No lickometer file matched: {session.name}")
@@ -53,7 +65,7 @@ def main() -> None:
 
         for lickometer_file in session_matches:
             offset = lickometer_file.datetime - session.datetime
-            actions = copy_recording(lickometer_file, session.directory)
+            actions = copy_recording(lickometer_file, session.directory, skip_on_existing=False)
             print(
                 f"{session.name}: {lickometer_file.csv.name} "
                 f"(start offset {offset.total_seconds():.1f} s); {', '.join(actions)}"
@@ -97,8 +109,21 @@ def match_files(sessions: list[Session], lickometers: list[Lickometer]) -> dict[
     return matches
 
 
-def copy_recording(lickometer_file: Lickometer, session_folder: Path) -> list[str]:
+def has_existing_recording(session_folder: Path) -> bool:
+    destination_folder = session_folder / LICKOMETER_FOLDER_NAME
+    return destination_folder.is_dir() and any(
+        path.is_file() and path.name.endswith((".csv", ".mlk", ".lick", ".metadata.json"))
+        for path in destination_folder.iterdir()
+    )
+
+
+def copy_recording(
+    lickometer_file: Lickometer, session_folder: Path, skip_on_existing: bool = True
+) -> list[str]:
     """Copy a matched CSV and any raw and metadata files it tracks."""
+    if skip_on_existing and has_existing_recording(session_folder):
+        return ["skipped: existing lickometer files"]
+
     destination_folder = session_folder / LICKOMETER_FOLDER_NAME
     source_files = [
         path
