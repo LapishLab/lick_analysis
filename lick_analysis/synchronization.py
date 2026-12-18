@@ -172,6 +172,15 @@ def esp32_time_to_pi_time(
     )
 
 
+def interpolate_sync_seconds(
+    times_s: np.ndarray, source_s: np.ndarray, target_s: np.ndarray,
+) -> np.ndarray:
+    """Map seconds between paired sync points, extrapolating at either end."""
+    left = np.clip(np.searchsorted(source_s, times_s) - 1, 0, len(source_s) - 2)
+    fraction = (times_s - source_s[left]) / (source_s[left + 1] - source_s[left])
+    return target_s[left] + fraction * (target_s[left + 1] - target_s[left])
+
+
 def pi_times_to_esp32_times(
     pi_times: pd.Series,
     sync_table: pd.DataFrame,
@@ -189,9 +198,4 @@ def pi_times_to_esp32_times(
     esp32_sync_s = sync_table["esp32_time_s"].to_numpy(dtype=np.float64)
     target_s = (pi_times - origin).dt.total_seconds().to_numpy(dtype=np.float64)
 
-    # Match esp32_time_to_pi_time, including linear extrapolation outside pulses.
-    left = np.clip(np.searchsorted(pi_sync_s, target_s) - 1, 0, len(pi_sync_s) - 2)
-    fraction = (target_s - pi_sync_s[left]) / (pi_sync_s[left + 1] - pi_sync_s[left])
-    return esp32_sync_s[left] + fraction * (
-        esp32_sync_s[left + 1] - esp32_sync_s[left]
-    )
+    return interpolate_sync_seconds(target_s, pi_sync_s, esp32_sync_s)

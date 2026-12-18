@@ -45,6 +45,8 @@ the earliest recording start. A window includes its start and excludes its
 end. Each rate is plotted at the window center only where the source covers
 the full window. The plot spans both recordings, shades intervals covered by
 only one source, and lists each source's start and end times in the legend.
+The bottom axis shows lickometer time. The top axis shows seconds from the
+video start, aligned using the same synchronization pulses.
 Plots are saved to `lick_rate_plots/<session>.png`.
 
 `lick_rate_summary.csv` reports the numbers of paired and active windows,

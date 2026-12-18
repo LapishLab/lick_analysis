@@ -10,7 +10,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
 from lick_analysis import Pi, Session, SyncParameters, build_pi_sync_lookup_tables, load_lickometer_data
-from lick_analysis.synchronization import pi_times_to_esp32_times
+from lick_analysis.synchronization import interpolate_sync_seconds, pi_times_to_esp32_times
 
 
 WINDOW_MS = 1_000
@@ -94,6 +94,10 @@ def plot_session_rates(
     video_ms = np.concatenate(([video_frames.min(), video_frames.max()], video_licks))
     pi_times = pd.Series(video_start + pd.to_timedelta(video_ms, unit="ms"))
     aligned_ms = 1_000 * pi_times_to_esp32_times(pi_times, sync)
+    video_sync_s = (sync["pi_time"] - video_start).dt.total_seconds().to_numpy(dtype=float)
+    esp32_sync_s = sync["esp32_time_s"].to_numpy(dtype=float)
+    if not np.all(np.diff(esp32_sync_s) > 0):
+        raise ValueError("ESP32 synchronization times must be strictly increasing")
 
     cap_times_ms = 1_000 * capacitance["time_s"].to_numpy()
     cap_licks_ms = read_timestamps(job / "capacitance_licks" / filename)
@@ -133,6 +137,14 @@ def plot_session_rates(
         xlim=(first_ms / 1_000, last_ms / 1_000),
         ylim=(0, None),
     )
+    video_axis = axes.secondary_xaxis(
+        "top",
+        functions=(
+            lambda seconds: interpolate_sync_seconds(seconds, esp32_sync_s, video_sync_s),
+            lambda seconds: interpolate_sync_seconds(seconds, video_sync_s, esp32_sync_s),
+        ),
+    )
+    video_axis.set_xlabel("Time from video start (s)")
     axes.grid(axis="y", alpha=0.25)
     axes.legend(loc="upper right")
     output.parent.mkdir(exist_ok=True)
