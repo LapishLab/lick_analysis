@@ -11,7 +11,7 @@ from matplotlib.image import AxesImage
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.text import Text
-from matplotlib.transforms import BboxBase
+from matplotlib.transforms import BboxBase, offset_copy
 from matplotlib.typing import ColorType
 from matplotlib.widgets import TextBox
 
@@ -38,7 +38,7 @@ def _plot_prediction(
     axis: Axes, times_s: np.ndarray, probabilities: pd.Series,
 ) -> tuple[Axes, Line2D]:
     prediction_axis = axis.twinx()
-    prediction_axis.set(ylabel=VIDEO_CONTACT_LABEL, ylim=(0, 1))
+    prediction_axis.set(ylabel="Video", ylim=(0, 1))
     prediction_axis.set_zorder(axis.get_zorder() - 1)
     axis.patch.set_visible(False)
     (line,) = prediction_axis.plot(
@@ -132,13 +132,13 @@ class LickometerViewer:
             axis.plot(
                 capacitance["time_s"],
                 capacitance["left"],
-                label="Left",
+                label="Left sipper capacitance",
                 linewidth=0.8,
             )
             axis.plot(
                 capacitance["time_s"],
                 capacitance["right"],
-                label="Right",
+                label="Right sipper capacitance",
                 linewidth=0.8,
             )
             axis.set(ylabel="Capacitance")
@@ -174,29 +174,24 @@ class LickometerViewer:
                     line.axes.set_ylim(0, _upper_limit_with_lick_headroom(0, 1))
                     line.axes.set_yticks([0, 0.25, 0.5, 0.75, 1])
 
-        for axis, prediction_line in (
-            (self.overview_axis, self.overview_prediction_line),
-            (self.zoom_axis, self.prediction_line),
-        ):
-            left_line, right_line = axis.lines
-            handles: list[Artist] = [left_line, right_line]
-            if prediction_line is not None:
-                handles.append(prediction_line)
-            lick_markers = []
+        for axis in (self.overview_axis, self.zoom_axis):
             if capacitance_lick_times_s is not None and capacitance_lick_times_s.size:
-                lick_markers.append(_add_lick_markers(
-                    axis, capacitance_lick_times_s, 0.96, left_line.get_color(), "Capacitance licks",
-                ))
+                _add_lick_markers(
+                    axis, capacitance_lick_times_s, 0.96, axis.lines[0].get_color(), "Capacitance licks",
+                )
             if video_lick_times_s is not None:
                 markers = _add_lick_markers(axis, video_lick_times_s, 0.90, VIDEO_CONTACT_COLOR, "Video licks")
                 self.video_lick_markers.append(markers)
-                lick_markers.append(markers)
-            if lick_markers:
-                axis.legend(handles=[*handles, *lick_markers], loc="upper right", bbox_to_anchor=(1, 0.86))
-            elif prediction_line is not None:
-                axis.legend(handles=handles, loc="upper right")
-            elif axis is self.overview_axis:
-                axis.legend()
+
+        handles, _ = self.overview_axis.get_legend_handles_labels()
+        legend_transform = self.overview_axis.transAxes
+        if self.overview_prediction_line is not None:
+            handles.insert(2, self.overview_prediction_line)
+            # Leave room for the prediction axis ticks and label.
+            legend_transform = offset_copy(legend_transform, fig=self.figure, x=48, units="points")
+        self.overview_axis.legend(
+            handles=handles, loc="upper left", bbox_to_anchor=(1, 1), bbox_transform=legend_transform,
+        )
 
         chosen_time_s = float(self.time_values[self.current_sample_index])
         self.recording_start_s = float(self.time_values[0])
