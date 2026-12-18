@@ -11,6 +11,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
 from lick_analysis import Pi, Session, SyncParameters, build_pi_sync_lookup_tables, load_lickometer_data
+from lick_analysis.experiment import read_timestamps
 from lick_analysis.synchronization import interpolate_sync_seconds, pi_times_to_esp32_times
 
 
@@ -21,13 +22,6 @@ SUMMARY_COLUMNS = (
     "mean_capacitance_rate_hz", "mean_absolute_rate_error_hz", "percent_rate_deviation",
     "total_video_licks", "total_capacitance_licks",
 )
-
-
-def read_timestamps(path: Path) -> np.ndarray:
-    times = pd.read_csv(path, usecols=["timestamp_ms"])["timestamp_ms"].to_numpy(dtype=float)
-    if not np.isfinite(times).all():
-        raise ValueError(f"{path} contains nonfinite timestamps")
-    return times
 
 
 def window_rates(times_ms: np.ndarray, starts_ms: np.ndarray) -> np.ndarray:

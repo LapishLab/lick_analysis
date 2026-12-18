@@ -57,12 +57,16 @@ def run_job(job_folder: str | Path) -> None:
             }
             predictions = job_folder / "predictions" / f"{name}.csv"
             prediction_csv = predictions if "lick_video" in video_paths and predictions.is_file() else None
+            capacitance_licks = job_folder / "capacitance_licks" / f"{name}.csv"
+            video_licks = job_folder / "predictions_licks" / f"{name}.csv"
             print(f"Opening {name}", flush=True)
             show_session(
                 session_dir,
                 capacitance_csv,
                 **video_paths,
                 prediction_csv=prediction_csv,
+                capacitance_licks_csv=capacitance_licks if capacitance_licks.is_file() else None,
+                video_licks_csv=video_licks if "lick_video" in video_paths and video_licks.is_file() else None,
             )
 
 

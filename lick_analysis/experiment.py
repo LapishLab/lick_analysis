@@ -1,6 +1,15 @@
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+
+
+def read_timestamps(path: Path) -> np.ndarray:
+    """Read finite event or frame timestamps in milliseconds."""
+    times = pd.read_csv(path, usecols=["timestamp_ms"])["timestamp_ms"].to_numpy(dtype=float)
+    if not np.isfinite(times).all():
+        raise ValueError(f"{path} contains nonfinite timestamps")
+    return times
 
 
 def load_lickometer_data(csv_path: Path) -> pd.DataFrame:

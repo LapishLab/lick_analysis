@@ -12,11 +12,16 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.text import Text
 from matplotlib.transforms import BboxBase
+from matplotlib.typing import ColorType
 from matplotlib.widgets import TextBox
 
 from .config import ViewerSettings
 from .synchronization import esp32_time_to_pi_time, pi_times_to_esp32_times
 from .video import PiVideo
+
+
+VIDEO_CONTACT_COLOR = "tab:green"
+VIDEO_CONTACT_LABEL = "Video contact prediction"
 
 
 class BlittingCanvas(Protocol):
@@ -33,15 +38,30 @@ def _plot_prediction(
     axis: Axes, times_s: np.ndarray, probabilities: pd.Series,
 ) -> tuple[Axes, Line2D]:
     prediction_axis = axis.twinx()
-    prediction_axis.set(ylabel="Contact probability", ylim=(0, 1))
+    prediction_axis.set(ylabel=VIDEO_CONTACT_LABEL, ylim=(0, 1))
     prediction_axis.set_zorder(axis.get_zorder() - 1)
     axis.patch.set_visible(False)
     (line,) = prediction_axis.plot(
-        times_s, probabilities, color="tab:green", linewidth=1, alpha=0.8,
-        label="Contact probability",
+        times_s, probabilities, color=VIDEO_CONTACT_COLOR, linewidth=1, alpha=0.8,
+        label=VIDEO_CONTACT_LABEL,
     )
-    axis.legend(handles=[*axis.lines, line], loc="upper right")
     return prediction_axis, line
+
+
+def _add_lick_markers(
+    axis: Axes, times_s: np.ndarray, height: float, color: ColorType, label: str,
+) -> Line2D:
+    markers = Line2D(
+        times_s, np.full_like(times_s, height, dtype=float), linestyle="none",
+        marker="o", markersize=3, color=color, transform=axis.get_xaxis_transform(), label=label,
+    )
+    axis.add_artist(markers)
+    return markers
+
+
+def _upper_limit_with_lick_headroom(lower: float, upper: float) -> float:
+    """Reserve the top fifth of the axes for lick markers."""
+    return upper + 0.25 * (upper - lower)
 
 
 class LickometerViewer:
@@ -56,6 +76,9 @@ class LickometerViewer:
         title: str,
         lick_prediction: pd.DataFrame | None = None,
         lick_prediction_pi: str = "fiber01lick",
+        *,
+        capacitance_lick_times_s: np.ndarray | None = None,
+        video_lick_pi_times: pd.Series | None = None,
     ) -> None:
         if set(sync_tables) != set(videos):
             raise ValueError(
@@ -64,6 +87,11 @@ class LickometerViewer:
             )
         if not videos:
             raise ValueError("At least one Raspberry Pi video is required")
+        if (
+            (lick_prediction is not None or video_lick_pi_times is not None)
+            and lick_prediction_pi not in sync_tables
+        ):
+            raise ValueError(f"Prediction Pi {lick_prediction_pi!r} has no synchronization table")
 
         self.capacitance = capacitance
         self.sync_tables = sync_tables
@@ -75,6 +103,8 @@ class LickometerViewer:
         self.video_lag_s = 0.0
         self.lick_prediction = lick_prediction
         self.lick_prediction_pi = lick_prediction_pi
+        self.video_lick_pi_times = video_lick_pi_times
+        self.video_lick_markers: list[Line2D] = []
 
         self.figure = plt.figure(figsize=(14, 9), constrained_layout=True)
         self.use_blitting = self.figure.canvas.supports_blit
@@ -118,16 +148,8 @@ class LickometerViewer:
         self.prediction_axis: Axes | None = None
         self.prediction_line: Line2D | None = None
         self.overview_prediction_line: Line2D | None = None
-        if lick_prediction is None:
-            self.overview_axis.legend()
-        else:
-            if lick_prediction_pi not in sync_tables:
-                raise ValueError(
-                    f"Prediction Pi {lick_prediction_pi!r} has no synchronization table"
-                )
-            prediction_times_s = pi_times_to_esp32_times(
-                lick_prediction["pi_time"], sync_tables[lick_prediction_pi]
-            )
+        if lick_prediction is not None:
+            prediction_times_s = self._align_video_times(lick_prediction["pi_time"])
             probabilities = lick_prediction["contact_probability"]
             overview_xlim = self.overview_axis.get_xlim()
             _, self.overview_prediction_line = _plot_prediction(
@@ -137,6 +159,44 @@ class LickometerViewer:
             self.prediction_axis, self.prediction_line = _plot_prediction(
                 self.zoom_axis, prediction_times_s, probabilities,
             )
+
+        video_lick_times_s = None
+        if video_lick_pi_times is not None and not video_lick_pi_times.empty:
+            video_lick_times_s = self._align_video_times(video_lick_pi_times)
+        self.has_lick_markers = video_lick_times_s is not None or (
+            capacitance_lick_times_s is not None and capacitance_lick_times_s.size > 0
+        )
+        if self.has_lick_markers:
+            lower, upper = self.overview_axis.get_ylim()
+            self.overview_axis.set_ylim(lower, _upper_limit_with_lick_headroom(lower, upper))
+            for line in (self.overview_prediction_line, self.prediction_line):
+                if line is not None:
+                    line.axes.set_ylim(0, _upper_limit_with_lick_headroom(0, 1))
+                    line.axes.set_yticks([0, 0.25, 0.5, 0.75, 1])
+
+        for axis, prediction_line in (
+            (self.overview_axis, self.overview_prediction_line),
+            (self.zoom_axis, self.prediction_line),
+        ):
+            left_line, right_line = axis.lines
+            handles: list[Artist] = [left_line, right_line]
+            if prediction_line is not None:
+                handles.append(prediction_line)
+            lick_markers = []
+            if capacitance_lick_times_s is not None and capacitance_lick_times_s.size:
+                lick_markers.append(_add_lick_markers(
+                    axis, capacitance_lick_times_s, 0.96, left_line.get_color(), "Capacitance licks",
+                ))
+            if video_lick_times_s is not None:
+                markers = _add_lick_markers(axis, video_lick_times_s, 0.90, VIDEO_CONTACT_COLOR, "Video licks")
+                self.video_lick_markers.append(markers)
+                lick_markers.append(markers)
+            if lick_markers:
+                axis.legend(handles=[*handles, *lick_markers], loc="upper right", bbox_to_anchor=(1, 0.86))
+            elif prediction_line is not None:
+                axis.legend(handles=handles, loc="upper right")
+            elif axis is self.overview_axis:
+                axis.legend()
 
         chosen_time_s = float(self.time_values[self.current_sample_index])
         self.recording_start_s = float(self.time_values[0])
@@ -323,12 +383,20 @@ class LickometerViewer:
                 side="right",
             )
         )
+        if self.has_lick_markers:
+            # Account for line segments that cross the edges of the zoom window.
+            first_visible = max(0, first_visible - 1)
+            past_visible += 1
         visible = self.capacitance.iloc[first_visible:past_visible]
         if not visible.empty:
             minimum = float(visible[["left", "right"]].min().min())
             maximum = float(visible[["left", "right"]].max().max())
             padding = max((maximum - minimum) * 0.05, 1.0)
-            self.zoom_axis.set_ylim(minimum - padding, maximum + padding)
+            lower = minimum - padding
+            upper = maximum + padding
+            if self.has_lick_markers:
+                upper = _upper_limit_with_lick_headroom(lower, upper)
+            self.zoom_axis.set_ylim(lower, upper)
 
         if not self.use_blitting:
             self.figure.canvas.draw_idle()
@@ -385,6 +453,10 @@ class LickometerViewer:
 
         self._refresh_dynamic_axes(changed_axes)
 
+    def _align_video_times(self, pi_times: pd.Series) -> np.ndarray:
+        shifted_pi_times = pi_times - pd.to_timedelta(self.video_lag_s, unit="s")
+        return pi_times_to_esp32_times(shifted_pi_times, self.sync_tables[self.lick_prediction_pi])
+
     def _update_video_lag(self, text: str) -> None:
         try:
             new_lag_s = float(text)
@@ -396,15 +468,15 @@ class LickometerViewer:
         self.video_lag_s = new_lag_s
         self.lag_text_box.ax.set_facecolor("white")
         if self.lick_prediction is not None:
-            shifted_pi_times = self.lick_prediction["pi_time"] - pd.to_timedelta(
-                new_lag_s, unit="s"
-            )
-            shifted_times_s = pi_times_to_esp32_times(
-                shifted_pi_times, self.sync_tables[self.lick_prediction_pi]
-            )
+            shifted_times_s = self._align_video_times(self.lick_prediction["pi_time"])
             for line in (self.overview_prediction_line, self.prediction_line):
                 if line is not None:
                     line.set_xdata(shifted_times_s)
+        if self.video_lick_markers and self.video_lick_pi_times is not None:
+            shifted_times_s = self._align_video_times(self.video_lick_pi_times)
+            for markers in self.video_lick_markers:
+                markers.set_xdata(shifted_times_s)
+        if self.lick_prediction is not None or self.video_lick_markers:
             self.figure.canvas.draw()
         self._update_chosen_sample(self.current_sample_index)
 

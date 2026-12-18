@@ -77,3 +77,8 @@ the job folder, the viewer overlays its contact probabilities in both the
 full-session overview and the zoomed view. The job skips
 sessions with a blank capacitance entry or no listed videos. Close each viewer
 window to open the next session.
+
+When available, `capacitance_licks/<session>.csv` and
+`predictions_licks/<session>.csv` add separate rows of lick dots at the top of
+both time views. Video lick markers use the lick camera's synchronization and
+follow the video lag control.
