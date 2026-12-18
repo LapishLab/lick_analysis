@@ -18,6 +18,7 @@ STEP_MS = 100
 SUMMARY_COLUMNS = (
     "session", "status", "overlap_windows", "active_windows", "mean_video_rate_hz",
     "mean_capacitance_rate_hz", "mean_absolute_rate_error_hz", "percent_rate_deviation",
+    "total_video_licks", "total_capacitance_licks",
 )
 
 
@@ -38,10 +39,14 @@ def window_rates(times_ms: np.ndarray, starts_ms: np.ndarray) -> np.ndarray:
 
 def summarize_rates(
     session: str, video_rates: np.ndarray, capacitance_rates: np.ndarray,
+    total_video_licks: int, total_capacitance_licks: int,
 ) -> dict:
-    """Summarize the rates for paired windows."""
+    """Summarize the rates and lick totals for paired windows."""
+    totals = {"total_video_licks": total_video_licks, "total_capacitance_licks": total_capacitance_licks}
     if not video_rates.size:
-        return {"session": session, "status": "no_overlap", "overlap_windows": 0, "active_windows": 0}
+        return {
+            "session": session, "status": "no_overlap", "overlap_windows": 0, "active_windows": 0, **totals,
+        }
     mean_video = video_rates.mean()
     mean_capacitance = capacitance_rates.mean()
     absolute_error = np.abs(video_rates - capacitance_rates)
@@ -59,13 +64,14 @@ def summarize_rates(
         "percent_rate_deviation": (
             100 * np.mean(absolute_error[active] / max_rates[active]) if active_count else None
         ),
+        **totals,
     }
 
 
 def plot_session_rates(
     job: Path, session: Session, video: Path, trace: Path, output: Path,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Save the full-span plot and return just the paired rates for the summary."""
+) -> tuple[np.ndarray, np.ndarray, int, int]:
+    """Save the full-span plot and return paired rates and lick totals."""
     video_start = Pi.parse_datetime(video)
     if not video.is_file():
         raise FileNotFoundError(f"Video does not exist: {video}")
@@ -135,7 +141,20 @@ def plot_session_rates(
     overlap = (starts_ms >= max(video_start_ms, cap_start_ms)) & (
         starts_ms + WINDOW_MS <= min(video_end_ms, cap_end_ms)
     )
-    return video_rates[overlap], capacitance_rates[overlap]
+    paired_starts_ms = starts_ms[overlap]
+    video_rates = video_rates[overlap]
+    capacitance_rates = capacitance_rates[overlap]
+    if not paired_starts_ms.size:
+        return video_rates, capacitance_rates, 0, 0
+
+    # The paired windows form a continuous interval since STEP_MS <= WINDOW_MS.
+    # Count each onset once across that interval.
+    overlap_start_ms = paired_starts_ms[0]
+    overlap_end_ms = paired_starts_ms[-1] + WINDOW_MS
+    video_licks_ms = aligned_ms[2:]
+    total_video_licks = np.count_nonzero((video_licks_ms >= overlap_start_ms) & (video_licks_ms < overlap_end_ms))
+    total_capacitance_licks = np.count_nonzero((cap_licks_ms >= overlap_start_ms) & (cap_licks_ms < overlap_end_ms))
+    return video_rates, capacitance_rates, total_video_licks, total_capacitance_licks
 
 
 def run_job(job: Path) -> list[Path]:
@@ -147,8 +166,6 @@ def run_job(job: Path) -> list[Path]:
     outputs = []
     errors = []
     summary = []
-    video_windows = []
-    capacitance_windows = []
     with (job / "sessions.csv").open(newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         if not {"session", "lick_video", "capacitance"}.issubset(reader.fieldnames or []):
@@ -168,21 +185,16 @@ def run_job(job: Path) -> list[Path]:
             session_dir = data_root / name
             output = job / "lick_rate_plots" / f"{name}.png"
             try:
-                video_rates, capacitance_rates = plot_session_rates(
+                video_rates, capacitance_rates, total_video_licks, total_capacitance_licks = plot_session_rates(
                     job, Session(session_dir), session_dir / video, session_dir / trace, output,
                 )
             except (OSError, ValueError) as exc:
                 errors.append(f"{name}: {exc}")
                 summary.append({"session": name, "status": "error", "overlap_windows": 0, "active_windows": 0})
                 continue
-            summary.append(summarize_rates(name, video_rates, capacitance_rates))
-            video_windows.append(video_rates)
-            capacitance_windows.append(capacitance_rates)
+            summary.append(summarize_rates(name, video_rates, capacitance_rates, total_video_licks, total_capacitance_licks))
             outputs.append(output)
             print(f"Wrote {output}", flush=True)
-    pooled_video = np.concatenate(video_windows) if video_windows else np.empty(0)
-    pooled_capacitance = np.concatenate(capacitance_windows) if capacitance_windows else np.empty(0)
-    summary.append(summarize_rates("ALL", pooled_video, pooled_capacitance))
     summary_path = job / "lick_rate_summary.csv"
     with summary_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=SUMMARY_COLUMNS)
