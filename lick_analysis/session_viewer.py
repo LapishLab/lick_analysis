@@ -79,7 +79,7 @@ def show_session(
             sync_tables,
             videos,
             viewer_settings,
-            title=capacitance_csv.stem,
+            title=session.name,
             lick_prediction=prediction,
             lick_prediction_pi=camera_pis[video_paths[0]],
         )
