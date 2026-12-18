@@ -62,3 +62,17 @@ absolute rate difference by the higher of its two rates, then average those
 ratios and multiply by 100. This average includes only active windows, where at
 least one rate is positive. The percentage is blank if there are no active
 windows.
+
+## View synchronized Pi recordings
+
+```bash
+python combined_pi_analysis.py /path/to/job_folder
+```
+
+The viewer reads `data_root.txt` and walks `sessions.csv` in order. It resolves
+`capacitance`, `lick_video`, and the optional `top_video` relative to each session
+directory. Each listed video needs a matching `.pts` file and a GPIO sync log
+from its Pi. If a lick video is listed and `predictions/<session>.csv` exists in
+the job folder, the viewer overlays its contact probabilities. The job skips
+sessions with a blank capacitance entry or no listed videos. Close each viewer
+window to open the next session.

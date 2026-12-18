@@ -476,8 +476,9 @@ class LickometerViewer:
     def show(self) -> None:
         """Show the viewer and release video handles when it closes."""
         try:
-            plt.show()
+            plt.show(block=True)
         finally:
+            plt.close(self.figure)
             self.close()
 
     def close(self) -> None:
