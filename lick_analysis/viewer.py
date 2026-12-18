@@ -488,6 +488,10 @@ class LickometerViewer:
         ):
             self._measurement_start = (float(event.xdata), float(event.ydata))
             self._measurement_dragged = False
+            if self.measurement_text.get_text():
+                self.measurement_text.set_text("")
+                self.measurement_line.set_data([], [])
+                self._refresh_dynamic_axes([self.zoom_axis])
 
     def _update_measurement(self, event: MouseEvent) -> None:
         if self._measurement_start is None or event.button != 1:
@@ -503,7 +507,8 @@ class LickometerViewer:
         start_pixel = self.zoom_axis.transData.transform(self._measurement_start)
         if np.hypot(event.x - start_pixel[0], event.y - start_pixel[1]) > 3:
             self._measurement_dragged = True
-        self._set_measurement(start_time, start_capacitance, end_time, end_capacitance)
+        if self._measurement_dragged:
+            self._set_measurement(start_time, start_capacitance, end_time, end_capacitance)
 
     def _finish_measurement(self, event: MouseEvent) -> None:
         if self._measurement_start is None:
