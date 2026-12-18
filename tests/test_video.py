@@ -1,14 +1,17 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 import cv2
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
 from lick_analysis.config import ViewerSettings
 from lick_analysis.video import PiVideo
+from prediction_video_viewer import PredictionVideoViewer
 
 
 class VideoCapture:
@@ -85,3 +88,36 @@ class PiVideoTests(TestCase):
     def test_legacy_container_clock_uses_sequential_frame_indices(self):
         timestamps = np.cumsum(np.tile([8.0, 8.0, 16.0], 40))
         self.check_video_frames(timestamps, np.arange(len(timestamps)) * 10.0)
+
+
+
+class PredictionVideoViewerTests(TestCase):
+    def test_jumps_and_steps_show_the_predicted_frame(self):
+        timestamps = np.cumsum(np.tile([8.0, 8.0, 16.0], 80))
+        frame_numbers = np.arange(20, 230)
+        predictions = pd.DataFrame({
+            "frame": frame_numbers,
+            "timestamp_ms": timestamps[frame_numbers],
+            "contact_probability": np.full(len(frame_numbers), 0.5),
+        })
+        for write_sidecar in (True, False):
+            with self.subTest(sidecar=write_sidecar), TemporaryDirectory() as directory:
+                path = Path(directory) / "clip.mp4"
+                if write_sidecar:
+                    np.savetxt(path.with_suffix(".pts"), timestamps)
+                capture = VideoCapture(timestamps - timestamps[0])
+                with patch("lick_analysis.video.cv2.VideoCapture", return_value=capture):
+                    viewer = PredictionVideoViewer(predictions, path)
+                    try:
+                        for target in (155, 55):
+                            viewer._on_click(SimpleNamespace(
+                                button=1, inaxes=viewer.zoom_axis, xdata=timestamps[target] / 1000,
+                            ))
+                            self.assertEqual(viewer.current_frame, target)
+                            np.testing.assert_array_equal(viewer.image.get_array(), target)
+                            viewer._on_key(SimpleNamespace(key="right"))
+                            self.assertEqual(viewer.current_frame, target + 1)
+                            np.testing.assert_array_equal(viewer.image.get_array(), target + 1)
+                    finally:
+                        viewer.close()
+                        plt.close(viewer.figure)

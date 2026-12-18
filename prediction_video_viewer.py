@@ -5,14 +5,17 @@ Click either trace to select a frame; use Left/Right to step one video frame.
 """
 
 import argparse
+import sys
 from pathlib import Path
 
-import cv2
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.backend_bases import KeyEvent, MouseEvent
 from matplotlib.patches import Rectangle
+
+from lick_analysis.config import ViewerSettings
+from lick_analysis.video import VideoFrames
 
 
 def load_predictions(path: Path) -> pd.DataFrame:
@@ -46,15 +49,13 @@ class PredictionVideoViewer:
     def __init__(self, predictions: pd.DataFrame, video_path: Path, zoom_seconds: float = 5.0):
         if zoom_seconds <= 0:
             raise ValueError("Zoom duration must be positive")
-        self.capture = cv2.VideoCapture(str(video_path))
-        if not self.capture.isOpened():
-            raise RuntimeError(f"Could not open video: {video_path}")
+        pts_path = video_path.with_suffix(".pts")
+        self.video_frames = VideoFrames(
+            video_path, ViewerSettings(), pts_path if pts_path.is_file() else None,
+        )
 
         try:
-            self.frame_count = int(self.capture.get(cv2.CAP_PROP_FRAME_COUNT))
-            if self.frame_count <= 0:
-                raise ValueError(f"Video has no frames: {video_path}")
-            self.predictions = predictions.loc[predictions["frame"] < self.frame_count]
+            self.predictions = predictions.loc[predictions["frame"] < self.video_frames.frame_count]
             if self.predictions.empty:
                 raise ValueError("No prediction frames occur within the video")
 
@@ -65,7 +66,6 @@ class PredictionVideoViewer:
             self.end_s = float(self.times_s[-1])
             self.zoom_seconds = min(zoom_seconds, self.end_s - self.start_s)
             self.current_frame = int(self.frame_numbers[0])
-            self.next_decoded_frame = None
 
             # Matplotlib's toolbar also assigns Left/Right to history navigation.
             for name in ("keymap.back", "keymap.forward"):
@@ -104,27 +104,17 @@ class PredictionVideoViewer:
             self.figure.canvas.mpl_connect("close_event", lambda event: self.close())
             self.show_frame(self.current_frame)
         except Exception:
-            self.capture.release()
+            self.video_frames.close()
             raise
 
     def _time_for_frame(self, frame: int) -> float:
         return float(np.interp(frame, self.frame_numbers, self.times_s))
 
     def show_frame(self, frame: int) -> None:
-        frame = int(np.clip(frame, 0, self.frame_count - 1))
-        if frame != self.next_decoded_frame:
-            self.capture.set(cv2.CAP_PROP_POS_FRAMES, frame)
-        success, image_bgr = self.capture.read()
-        if not success:
-            raise RuntimeError(f"Could not decode video frame {frame}")
+        frame = int(np.clip(frame, 0, self.video_frames.frame_count - 1))
+        image_rgb, frame = self.video_frames.read_frame(frame)
         self.current_frame = frame
-        self.next_decoded_frame = frame + 1
 
-        height, width = image_bgr.shape[:2]
-        if width > 640:
-            image_bgr = cv2.resize(image_bgr, (640, round(height * 640 / width)),
-                                   interpolation=cv2.INTER_AREA)
-        image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         if self.image is None:
             self.image = self.video_axis.imshow(image_rgb)
         else:
@@ -160,7 +150,7 @@ class PredictionVideoViewer:
             self.show_frame(self.current_frame - 1)
 
     def close(self) -> None:
-        self.capture.release()
+        self.video_frames.close()
 
     def show(self) -> None:
         try:
@@ -182,8 +172,9 @@ def main() -> None:
 
 PRED = "/research/lapishla/dlc/jobs/PV2CAP_ephys2/videos/predictions/053_20250908.csv"
 VID = "/research/lapishla/dlc/jobs/PV2CAP_ephys2/videos/053_20250908.mp4"
-predictions = load_predictions(Path(PRED))
-
-PredictionVideoViewer(predictions, Path(VID), zoom_seconds=30).show()
-# if __name__ == "__main__":
-#     main()
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        main()
+    else:
+        predictions = load_predictions(Path(PRED))
+        PredictionVideoViewer(predictions, Path(VID), zoom_seconds=30).show()

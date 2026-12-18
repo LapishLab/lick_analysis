@@ -1,5 +1,4 @@
 from collections import OrderedDict
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -14,85 +13,52 @@ from .config import ViewerSettings
 TIMESTAMP_TOLERANCE_MS = 0.001
 
 
-@dataclass
-class PiVideo:
-    """A Pi video with its wall-clock frame timestamps and decoder."""
+class VideoFrames:
+    """Decode frames by index, using camera timestamps to verify seeks when available."""
 
-    pi_name: str
-    video_path: Path
-    start_time: pd.Timestamp
-    frame_pts_ms: NDArray[np.float64]
-    sorted_pts_ms: NDArray[np.float64]
-    sorted_frame_indices: NDArray[np.int64]
-    capture: cv2.VideoCapture
-    cache_size: int
-    sequential_decode_limit: int
-    display_max_width: int
-    container_time_offset_ms: float | None = None
-    frame_cache: OrderedDict[int, NDArray[np.uint8]] = field(
-        default_factory=OrderedDict,
-        init=False,
-    )
-    next_frame_index: int | None = field(default=0, init=False)
-
-    @classmethod
-    def open(
-        cls,
-        pi_name: str,
+    def __init__(
+        self,
         video_path: Path,
-        pts_path: Path,
         settings: ViewerSettings,
-    ) -> "PiVideo":
-        start_time = pd.Timestamp(
-            pd.to_datetime(
-                video_path.stem,
-                format="%Y%m%d_%H%M%S_%f",
+        pts_path: Path | None = None,
+    ):
+        self.video_path = video_path
+        self.frame_pts_ms = None
+        if pts_path is not None:
+            pts_ms = pd.to_numeric(
+                pd.read_csv(pts_path, header=None).iloc[:, 0],
                 errors="raise",
-            )
-        )
-        pts_ms = pd.to_numeric(
-            pd.read_csv(pts_path, header=None).iloc[:, 0],
-            errors="raise",
-        ).to_numpy(dtype=np.float64)
-        if not np.isfinite(pts_ms).all():
-            raise ValueError(f"Non-finite frame timestamps in {pts_path}")
+            ).to_numpy(dtype=np.float64)
+            if not np.isfinite(pts_ms).all():
+                raise ValueError(f"Non-finite frame timestamps in {pts_path}")
+            self.frame_pts_ms = pts_ms
 
-        capture = cv2.VideoCapture(str(video_path))
-        if not capture.isOpened():
-            raise RuntimeError(f"Could not open video {video_path}")
-
-        video_frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
-        usable_frame_count = min(len(pts_ms), video_frame_count)
-        if usable_frame_count == 0:
-            capture.release()
-            raise ValueError(f"No timestamped frames were found for {video_path}")
-
-        pts_ms = pts_ms[:usable_frame_count]
-        frame_indices = np.arange(usable_frame_count, dtype=np.int64)
-        sort_order = np.argsort(pts_ms, kind="stable")
-
-        video = cls(
-            pi_name=pi_name,
-            video_path=video_path,
-            start_time=start_time,
-            frame_pts_ms=pts_ms,
-            sorted_pts_ms=pts_ms[sort_order],
-            sorted_frame_indices=frame_indices[sort_order],
-            capture=capture,
-            cache_size=settings.frame_cache_size,
-            sequential_decode_limit=settings.sequential_decode_limit,
-            display_max_width=settings.display_max_width,
-        )
+        self.capture = cv2.VideoCapture(str(video_path))
         try:
-            video._check_container_timestamps()
+            if not self.capture.isOpened():
+                raise RuntimeError(f"Could not open video {video_path}")
+            self.frame_count = int(self.capture.get(cv2.CAP_PROP_FRAME_COUNT))
+            if self.frame_count < 1:
+                raise ValueError(f"No frames were found for {video_path}")
+
+            self.cache_size = settings.frame_cache_size
+            self.sequential_decode_limit = settings.sequential_decode_limit
+            self.display_max_width = settings.display_max_width
+            self.container_time_offset_ms: float | None = None
+            self.frame_cache: OrderedDict[int, NDArray[np.uint8]] = OrderedDict()
+            self.next_frame_index: int | None = 0
+            if self.frame_pts_ms is not None:
+                self.frame_pts_ms = self.frame_pts_ms[:self.frame_count]
+                self._check_container_timestamps()
         except Exception:
-            capture.release()
+            self.capture.release()
             raise
-        return video
 
     def _check_container_timestamps(self) -> None:
         """Check whether the MP4 uses the Pi's frame timestamps."""
-        probe_count = min(8, len(self.frame_pts_ms))
+        pts_ms = self.frame_pts_ms
+        assert pts_ms is not None
+        probe_count = min(8, len(pts_ms))
         decoded_pts_ms = []
         for _ in range(probe_count):
             success, frame_bgr = self.capture.read()
@@ -106,13 +72,13 @@ class PiVideo:
 
         # Repaired MP4s carry the camera timestamps. Older muxes may carry
         # a different clock, in which case only sequential indices are safe.
-        offset_ms = decoded_pts_ms[0] - self.frame_pts_ms[0]
+        offset_ms = decoded_pts_ms[0] - pts_ms[0]
         if (
             len(decoded_pts_ms) == probe_count
-            and np.all(np.diff(self.frame_pts_ms) > 2 * TIMESTAMP_TOLERANCE_MS)
+            and np.all(np.diff(pts_ms) > 2 * TIMESTAMP_TOLERANCE_MS)
             and np.allclose(
                 decoded_pts_ms,
-                self.frame_pts_ms[:probe_count] + offset_ms,
+                pts_ms[:probe_count] + offset_ms,
                 rtol=0,
                 atol=TIMESTAMP_TOLERANCE_MS,
             )
@@ -150,9 +116,11 @@ class PiVideo:
 
     def _seek_by_timestamp(self, frame_index: int) -> NDArray[np.uint8] | None:
         """Seek before the target and confirm the timestamp after decoding."""
-        if self.container_time_offset_ms is None:
+        pts_ms = self.frame_pts_ms
+        offset_ms = self.container_time_offset_ms
+        if pts_ms is None or offset_ms is None or frame_index >= len(pts_ms):
             return None
-        target_ms = self.frame_pts_ms[frame_index] + self.container_time_offset_ms
+        target_ms = pts_ms[frame_index] + offset_ms
         self.next_frame_index = None
         for preroll_ms in (250, 2_000):
             seek_ms = max(0.0, target_ms - preroll_ms)
@@ -161,7 +129,7 @@ class PiVideo:
             # OpenCV estimates the seek position from the average frame rate.
             # Only the timestamp reported after grab identifies the result.
             estimated_start = np.searchsorted(
-                self.frame_pts_ms, seek_ms - self.container_time_offset_ms,
+                pts_ms, seek_ms - offset_ms,
             )
             for _ in range(frame_index - estimated_start + 300):
                 if not self.capture.grab():
@@ -200,22 +168,21 @@ class PiVideo:
                 self.next_frame_index = None
                 # Some interrupted recordings list extra frames at the end.
                 last_frame = self.frame_cache.get(index - 1)
-                if last_frame is not None and len(self.frame_pts_ms) - index <= 300:
-                    self.frame_pts_ms = self.frame_pts_ms[:index]
-                    valid_pts = self.sorted_frame_indices < index
-                    self.sorted_pts_ms = self.sorted_pts_ms[valid_pts]
-                    self.sorted_frame_indices = self.sorted_frame_indices[valid_pts]
+                if last_frame is not None and self.frame_count - index <= 300:
+                    self.frame_count = index
                     return last_frame, index - 1
                 raise RuntimeError(f"Could not decode frame {index} from {self.video_path}")
             self.next_frame_index = index + 1
             frame_rgb = self._cache_frame(index, frame_bgr)
         return frame_rgb, frame_index
 
-    def _decode_frame(
+    def read_frame(
         self,
         requested_frame_index: int,
     ) -> tuple[NDArray[np.uint8], int]:
-        """Decode via cache, sequential reads, or a random seek."""
+        """Decode a frame by its sequential index and return the actual index."""
+        if not 0 <= requested_frame_index < self.frame_count:
+            raise ValueError(f"Frame {requested_frame_index} outside video {self.video_path}")
         cached_frame = self.frame_cache.get(requested_frame_index)
         if cached_frame is not None:
             self.frame_cache.move_to_end(requested_frame_index)
@@ -231,12 +198,47 @@ class PiVideo:
                 return frame_rgb, requested_frame_index
         return self._read_sequentially(requested_frame_index)
 
+    def close(self) -> None:
+        self.capture.release()
+
+
+class PiVideo(VideoFrames):
+    """A Pi video with wall-clock timestamps for synchronized display."""
+
+    @classmethod
+    def open(
+        cls,
+        pi_name: str,
+        video_path: Path,
+        pts_path: Path,
+        settings: ViewerSettings,
+    ) -> "PiVideo":
+        start_time = pd.to_datetime(
+            video_path.stem,
+            format="%Y%m%d_%H%M%S_%f",
+            errors="raise",
+        )
+        video = cls(video_path, settings, pts_path)
+        video.pi_name = pi_name
+        video.start_time = start_time
+        pts_ms = video.frame_pts_ms
+        assert pts_ms is not None
+        video.frame_count = min(len(pts_ms), video.frame_count)
+        pts_ms = pts_ms[:video.frame_count]
+        video.sorted_frame_indices = np.argsort(pts_ms, kind="stable")
+        video.sorted_pts_ms = pts_ms[video.sorted_frame_indices]
+        return video
+
     def nearest_frame(
         self,
         target_time: pd.Timestamp,
     ) -> tuple[NDArray[np.uint8], int, pd.Timestamp, float]:
         """Decode the video frame nearest to a Pi wall-clock time."""
         target_pts_ms = (target_time - self.start_time).total_seconds() * 1_000
+        if len(self.sorted_frame_indices) > self.frame_count:
+            valid_pts = self.sorted_frame_indices < self.frame_count
+            self.sorted_pts_ms = self.sorted_pts_ms[valid_pts]
+            self.sorted_frame_indices = self.sorted_frame_indices[valid_pts]
         insertion_index = int(np.searchsorted(self.sorted_pts_ms, target_pts_ms))
         candidate_indices = [
             index
@@ -249,8 +251,10 @@ class PiVideo:
         )
 
         requested_frame_index = int(self.sorted_frame_indices[nearest_index])
-        frame_rgb, frame_index = self._decode_frame(requested_frame_index)
-        frame_pts_ms = float(self.frame_pts_ms[frame_index])
+        frame_rgb, frame_index = self.read_frame(requested_frame_index)
+        pts_ms = self.frame_pts_ms
+        assert pts_ms is not None
+        frame_pts_ms = float(pts_ms[frame_index])
         frame_time = pd.Timestamp(
             self.start_time + pd.to_timedelta(frame_pts_ms, unit="ms")
         )
@@ -258,9 +262,6 @@ class PiVideo:
             (frame_time - target_time).total_seconds() * 1_000
         )
         return frame_rgb, frame_index, frame_time, difference_ms
-
-    def close(self) -> None:
-        self.capture.release()
 
 
 def open_pi_videos(
