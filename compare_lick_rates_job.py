@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -68,8 +69,33 @@ def summarize_rates(
     }
 
 
+@contextmanager
+def comparison_figure(interactive: bool):
+    """Create a figure and, when requested, display it after it is drawn and saved."""
+    if not interactive:
+        figure = Figure(figsize=(14, 4), layout="constrained")
+        FigureCanvasAgg(figure)
+        yield figure
+        return
+
+    from matplotlib import pyplot as plt
+
+    with plt.ioff():
+        try:
+            figure = plt.figure(figsize=(14, 4), layout="constrained")
+        except ImportError as exc:
+            raise ValueError(f"Cannot open an interactive plot: {exc}") from exc
+        try:
+            if figure.canvas.required_interactive_framework is None:
+                raise ValueError("--interactive requires a Matplotlib GUI backend")
+            yield figure
+            plt.show(block=True)
+        finally:
+            plt.close(figure)
+
+
 def plot_session_rates(
-    job: Path, session: Session, video: Path, trace: Path, output: Path,
+    job: Path, session: Session, video: Path, trace: Path, output: Path, *, interactive: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, int, int]:
     """Save the full-span plot and return paired rates and lick totals."""
     video_start = Pi.parse_datetime(video)
@@ -109,46 +135,45 @@ def plot_session_rates(
     video_rates = window_rates(aligned_ms[2:], starts_ms)
     capacitance_rates = window_rates(cap_licks_ms, starts_ms)
 
-    figure = Figure(figsize=(14, 4), layout="constrained")
-    FigureCanvasAgg(figure)
-    axes = figure.subplots()
-    for name, color, rates, start_ms, end_ms, other_start_ms, other_end_ms in (
-        ("Video", "#0072B2", video_rates, video_start_ms, video_end_ms, cap_start_ms, cap_end_ms),
-        ("Capacitance", "#D55E00", capacitance_rates, cap_start_ms, cap_end_ms, video_start_ms, video_end_ms),
-    ):
-        covered = (starts_ms >= start_ms) & (starts_ms + WINDOW_MS <= end_ms)
-        centers_s = (starts_ms[covered] + WINDOW_MS / 2) / 1_000
-        rates = rates[covered]
-        axes.fill_between(centers_s, 0, rates, color=color, alpha=0.20, linewidth=0)
-        axes.plot(
-            centers_s, rates, color=color, linewidth=1.1, alpha=0.50,
-            label=f"{name} ({start_ms / 1_000:.3f} to {end_ms / 1_000:.3f} s)",
-        )
-        for left_ms, right_ms in (
-            (start_ms, min(end_ms, other_start_ms)),
-            (max(start_ms, other_end_ms), end_ms),
+    with comparison_figure(interactive) as figure:
+        axes = figure.subplots()
+        for name, color, rates, start_ms, end_ms, other_start_ms, other_end_ms in (
+            ("Video", "#0072B2", video_rates, video_start_ms, video_end_ms, cap_start_ms, cap_end_ms),
+            ("Capacitance", "#D55E00", capacitance_rates, cap_start_ms, cap_end_ms, video_start_ms, video_end_ms),
         ):
-            if left_ms < right_ms:
-                axes.axvspan(left_ms / 1_000, right_ms / 1_000, color=color, alpha=0.13, linewidth=0)
-    axes.set(
-        title=session.name,
-        xlabel="Window center on lickometer clock (s)",
-        ylabel="Lick rate (licks/s)",
-        xlim=(first_ms / 1_000, last_ms / 1_000),
-        ylim=(0, None),
-    )
-    video_axis = axes.secondary_xaxis(
-        "top",
-        functions=(
-            lambda seconds: interpolate_sync_seconds(seconds, esp32_sync_s, video_sync_s),
-            lambda seconds: interpolate_sync_seconds(seconds, video_sync_s, esp32_sync_s),
-        ),
-    )
-    video_axis.set_xlabel("Time from video start (s)")
-    axes.grid(axis="y", alpha=0.25)
-    axes.legend(loc="upper right")
-    output.parent.mkdir(exist_ok=True)
-    figure.savefig(output, dpi=160)
+            covered = (starts_ms >= start_ms) & (starts_ms + WINDOW_MS <= end_ms)
+            centers_s = (starts_ms[covered] + WINDOW_MS / 2) / 1_000
+            rates = rates[covered]
+            axes.fill_between(centers_s, 0, rates, color=color, alpha=0.20, linewidth=0)
+            axes.plot(
+                centers_s, rates, color=color, linewidth=1.1, alpha=0.50,
+                label=f"{name} ({start_ms / 1_000:.3f} to {end_ms / 1_000:.3f} s)",
+            )
+            for left_ms, right_ms in (
+                (start_ms, min(end_ms, other_start_ms)),
+                (max(start_ms, other_end_ms), end_ms),
+            ):
+                if left_ms < right_ms:
+                    axes.axvspan(left_ms / 1_000, right_ms / 1_000, color=color, alpha=0.13, linewidth=0)
+        axes.set(
+            title=session.name,
+            xlabel="Window center on lickometer clock (s)",
+            ylabel="Lick rate (licks/s)",
+            xlim=(first_ms / 1_000, last_ms / 1_000),
+            ylim=(0, None),
+        )
+        video_axis = axes.secondary_xaxis(
+            "top",
+            functions=(
+                lambda seconds: interpolate_sync_seconds(seconds, esp32_sync_s, video_sync_s),
+                lambda seconds: interpolate_sync_seconds(seconds, video_sync_s, esp32_sync_s),
+            ),
+        )
+        video_axis.set_xlabel("Time from video start (s)")
+        axes.grid(axis="y", alpha=0.25)
+        axes.legend(loc="upper right")
+        output.parent.mkdir(exist_ok=True)
+        figure.savefig(output, dpi=160)
 
     overlap = (starts_ms >= max(video_start_ms, cap_start_ms)) & (
         starts_ms + WINDOW_MS <= min(video_end_ms, cap_end_ms)
@@ -169,7 +194,7 @@ def plot_session_rates(
     return video_rates, capacitance_rates, total_video_licks, total_capacitance_licks
 
 
-def run_job(job: Path) -> list[Path]:
+def run_job(job: Path, *, interactive: bool = False) -> list[Path]:
     job = job.resolve()
     root_text = (job / "data_root.txt").read_text(encoding="utf-8").strip()
     if not root_text:
@@ -199,6 +224,7 @@ def run_job(job: Path) -> list[Path]:
             try:
                 video_rates, capacitance_rates, total_video_licks, total_capacitance_licks = plot_session_rates(
                     job, Session(session_dir), session_dir / video, session_dir / trace, output,
+                    interactive=interactive,
                 )
             except (OSError, ValueError) as exc:
                 errors.append(f"{name}: {exc}")
@@ -221,8 +247,9 @@ def run_job(job: Path) -> list[Path]:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("job_folder", type=Path)
+    parser.add_argument("--interactive", action="store_true", help="Show each plot and wait for its window to close")
     args = parser.parse_args()
     try:
-        run_job(args.job_folder)
+        run_job(args.job_folder, interactive=args.interactive)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")

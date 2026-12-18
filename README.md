@@ -49,6 +49,10 @@ The bottom axis shows lickometer time. The top axis shows seconds from the
 video start, aligned using the same synchronization pulses.
 Plots are saved to `lick_rate_plots/<session>.png`.
 
+Add `--interactive` to open each plot in a Matplotlib window with zoom and pan
+controls. Close the window to continue to the next session. This mode requires
+a Matplotlib GUI backend and also saves the PNGs.
+
 `lick_rate_summary.csv` reports the numbers of paired and active windows,
 both lick totals, both mean rates, the mean absolute rate error in licks/s,
 and the percent rate deviation for each session. These metrics use only windows
