@@ -8,6 +8,7 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import DrawEvent, KeyEvent, MouseEvent
 from matplotlib.image import AxesImage
+from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.text import Text
 from matplotlib.transforms import BboxBase
@@ -26,6 +27,21 @@ class BlittingCanvas(Protocol):
     def restore_region(self, region: object) -> None: ...
 
     def blit(self, bbox: BboxBase | None = None) -> None: ...
+
+
+def _plot_prediction(
+    axis: Axes, times_s: np.ndarray, probabilities: pd.Series,
+) -> tuple[Axes, Line2D]:
+    prediction_axis = axis.twinx()
+    prediction_axis.set(ylabel="Contact probability", ylim=(0, 1))
+    prediction_axis.set_zorder(axis.get_zorder() - 1)
+    axis.patch.set_visible(False)
+    (line,) = prediction_axis.plot(
+        times_s, probabilities, color="tab:green", linewidth=1, alpha=0.8,
+        label="Contact probability",
+    )
+    axis.legend(handles=[*axis.lines, line], loc="upper right")
+    return prediction_axis, line
 
 
 class LickometerViewer:
@@ -98,33 +114,28 @@ class LickometerViewer:
             axis.set(ylabel="Capacitance")
             axis.grid(alpha=0.25)
 
-        self.overview_axis.legend()
         self.zoom_axis.set_xlabel("Cumulative time (seconds)")
         self.prediction_axis: Axes | None = None
-        self.prediction_line = None
-        if lick_prediction is not None:
+        self.prediction_line: Line2D | None = None
+        self.overview_prediction_line: Line2D | None = None
+        if lick_prediction is None:
+            self.overview_axis.legend()
+        else:
             if lick_prediction_pi not in sync_tables:
                 raise ValueError(
                     f"Prediction Pi {lick_prediction_pi!r} has no synchronization table"
                 )
-            self.prediction_axis = self.zoom_axis.twinx()
-            self.prediction_axis.set(ylabel="Contact probability", ylim=(0, 1))
-            self.prediction_axis.set_zorder(self.zoom_axis.get_zorder() - 1)
-            self.zoom_axis.patch.set_visible(False)
-            (self.prediction_line,) = self.prediction_axis.plot(
-                pi_times_to_esp32_times(
-                    lick_prediction["pi_time"], sync_tables[lick_prediction_pi]
-                ),
-                lick_prediction["contact_probability"],
-                color="tab:green",
-                linewidth=1,
-                alpha=0.8,
-                label="Contact probability",
+            prediction_times_s = pi_times_to_esp32_times(
+                lick_prediction["pi_time"], sync_tables[lick_prediction_pi]
             )
-            self.zoom_axis.legend(
-                [*self.zoom_axis.lines[:2], self.prediction_line],
-                ["Left", "Right", "Contact probability"],
-                loc="upper right",
+            probabilities = lick_prediction["contact_probability"]
+            overview_xlim = self.overview_axis.get_xlim()
+            _, self.overview_prediction_line = _plot_prediction(
+                self.overview_axis, prediction_times_s, probabilities,
+            )
+            self.overview_axis.set_xlim(overview_xlim)
+            self.prediction_axis, self.prediction_line = _plot_prediction(
+                self.zoom_axis, prediction_times_s, probabilities,
             )
 
         chosen_time_s = float(self.time_values[self.current_sample_index])
@@ -383,17 +394,17 @@ class LickometerViewer:
             return
 
         self.video_lag_s = new_lag_s
-        if self.prediction_line is not None and self.lick_prediction is not None:
+        self.lag_text_box.ax.set_facecolor("white")
+        if self.lick_prediction is not None:
             shifted_pi_times = self.lick_prediction["pi_time"] - pd.to_timedelta(
                 new_lag_s, unit="s"
             )
-            self.prediction_line.set_xdata(
-                pi_times_to_esp32_times(
-                    shifted_pi_times, self.sync_tables[self.lick_prediction_pi]
-                )
+            shifted_times_s = pi_times_to_esp32_times(
+                shifted_pi_times, self.sync_tables[self.lick_prediction_pi]
             )
-        self.lag_text_box.ax.set_facecolor("white")
-        if self.prediction_line is not None:
+            for line in (self.overview_prediction_line, self.prediction_line):
+                if line is not None:
+                    line.set_xdata(shifted_times_s)
             self.figure.canvas.draw()
         self._update_chosen_sample(self.current_sample_index)
 
